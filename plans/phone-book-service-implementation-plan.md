@@ -9,17 +9,17 @@
 ## Goal
 
 Deliver a phone book service composed of:
-- A **backend service** (Go) exposing REST endpoints for phone-book entries, persisted in **SQLite**.
-- A **frontend** (vanilla TypeScript) that displays the list of phone entries and supports **add / edit / delete** actions.
+- A **backend service** (Go) exposing REST endpoints for phone-book entries, persisted in **SQLite** (pure-Go driver).
+- A **frontend** rendered server-side from Go structs with JSON tags — no separate frontend build, no `go:embed`, no client-side framework.
 
-The frontend is served as **static files from the backend** (single binary). The service runs directly on workspace-5080 and is tested locally — no Kubernetes/KIND deployment.
+The service is tested locally on workspace-5080 (API-level tests only) and deployed to Kubernetes using a user-provided kubeconfig. No KIND testbed.
 
 ## Scope
 
-- Backend: CRUD endpoints over a single `phone_book_entries` table in SQLite.
-- Frontend: single-page UI listing entries with add/edit/delete controls.
+- Backend: CRUD endpoints over a single `phone_book_entries` table in SQLite (pure-Go `modernc.org/sqlite`, no CGo).
+- Frontend: server-side rendered HTML from Go structs annotated with JSON tags; list view with add/edit/delete.
 - OpenAPI contract under `proto/` (source of truth for the API).
-- Workspace-local integration tests (no KIND — per user direction).
+- Workspace-local API tests (`go test`); K8s deployment via user-provided kubeconfig.
 
 ## Non-Goals
 
@@ -28,16 +28,20 @@ The frontend is served as **static files from the backend** (single binary). The
 - Pagination/search/filtering beyond a simple list (not required by the ask).
 - Mobile-native clients; a single web UI only.
 - High-availability clustering of SQLite (single embedded instance).
-- Kubernetes deployment / KIND testbed (user: "this is working on a workspace, not a VM").
-- Container images / Dockerfiles (workspace-local execution; can be added later if needed).
+- KIND testbed (user: "this is working on a workspace, not a VM").
+- Client-side JS framework / SPA / TypeScript build pipeline (user: "just use Go structs annotated with json for the UI").
+- Connection pooling (user: "this is a demo app, no need for connection pool").
+- Browser/UI-level automated tests (user: "test only the backend API").
+- `go:embed` of frontend assets (user: "why do you need go:embed???" — not needed with server-side rendering).
 
 ## Assumptions
 
 - A1. Repository, branch, and root directory are established: `github.com/sharon-shakudo/example`, branch `main`, root `/workspace/example` (per guide-lines.md §2).
-- A2. Workspace-5080 has Go (1.21+) and a C toolchain available for SQLite CGo bindings (or a pure-Go SQLite driver is used).
-- A3. SQLite is acceptable as the sole persistence layer (embedded, file-backed on the workspace filesystem).
+- A2. Workspace-5080 toolchain is present: Go 1.26.5 (`/shakudo/bin/go`), kubectl 1.36.2, Ubuntu 24.04 x86_64. ✅ Verified.
+- A3. SQLite is acceptable as the sole persistence layer (embedded, file-backed).
 - A4. Only one writer (the backend process) accesses the SQLite file at a time.
-- A5. No external secrets or cloud credentials are required for this service.
+- A5. The user will provide a kubeconfig for the deployment target cluster.
+- A6. Pure-Go `modernc.org/sqlite` is used — no C compiler required.
 
 ## Implementation Location (guide-lines.md §2)
 
@@ -57,54 +61,59 @@ The frontend is served as **static files from the backend** (single binary). The
 │   └── phone-book-frontend-implementation-plan.md      # component plan (P1)
 ├── proto/                                              # API contract source of truth
 │   └── phone_book.yaml                                 # OpenAPI 3.1 (Q2 resolved)
-├── go/                                                 # Go backend source (Q1 resolved)
+├── go/                                                 # Go service source (Q1 resolved)
 │   ├── go.mod
-│   ├── main.go                                         # entrypoint, serves static + API
+│   ├── main.go                                         # entrypoint: API + server-side rendered UI
 │   ├── handlers/                                       # HTTP handlers per endpoint
-│   ├── store/                                          # SQLite layer (WAL, migrations)
-│   └── static/                                         # embedded frontend assets (built)
-├── phone-book-frontend/                                # frontend source
-│   ├── build.sh                                        # builds static assets -> go/static/
-│   └── src/                                            # separate HTML/CSS/TS (§3)
-│       ├── index.html
-│       ├── styles.css
-│       └── app.ts
+│   ├── store/                                          # SQLite layer (pure-Go, migrations)
+│   ├── ui/                                             # server-side rendered views (Go structs + JSON tags)
+│   └── static/                                         # optional static assets (CSS only, served directly)
+├── k8s/                                                # deployment manifests (user-provided kubeconfig target)
+│   ├── namespace.yaml
+│   ├── deployment.yaml
+│   ├── service.yaml
+│   └── sqlite-pvc.yaml
 └── common/                                             # shared abstractions (§9)
     └── README.md
 ```
 
-**File rules (guide-lines.md §3):** every source file ≤ 500 lines; no inline JS/CSS in HTML; one package per logical concern. Frontend assets are embedded into the Go binary via `go:embed` and served by the backend — no separate frontend deployment.
+**File rules (guide-lines.md §3):** every source file ≤ 500 lines; no inline JS/CSS in HTML; one package per logical concern. The UI is rendered server-side by Go handlers returning HTML from structs with JSON tags — no client-side build step, no embedded assets.
 
 ## Required Implementation Areas (guide-lines.md §4 — grand plan)
 
 This is a **grand plan** (multiple components). Per §4, each component requires its own detailed implementation plan with a per-component approval gate before any code is written for it:
 
 1. **Backend component** → `plans/phone-book-backend-implementation-plan.md`
-   - Go REST handlers, SQLite schema/migrations, WAL mode, error envelopes, static asset serving, `go:embed`.
-2. **Frontend component** → `plans/phone-book-frontend-implementation-plan.md`
-   - Entry list view, add/edit/delete flows, API client, TypeScript build → static assets consumed by backend.
-3. **Contract + integration tests** → covered across both component plans (`proto/` + workspace-local test suite).
+   - Go REST handlers, SQLite schema/migrations (pure-Go `modernc.org/sqlite`), WAL mode, error envelopes, server-side rendered UI (Go structs + JSON tags), `/healthz`.
+2. **Frontend/UI component** → `plans/phone-book-frontend-implementation-plan.md`
+   - Server-side rendered entry list view with add/edit/delete, rendered from Go structs with JSON tags; minimal CSS (separate file, no inline).
+3. **Deployment** → covered in the backend component plan (`k8s/` manifests applied via user-provided kubeconfig).
 
 ## Decisions (guide-lines.md §1, §14)
 
 - **D1 — Classification:** App integration (§10).
 - **D2 — Grand plan:** Two component plans required (§4); no code until each component plan is approved.
-- **D3 — Language gate (§6) — CLEARED:** Backend in **Go**; frontend in **vanilla TypeScript**. User explicitly approved (Q1). The §6 language gate is now satisfied.
-- **D4 — Persistence:** Embedded SQLite on the workspace filesystem; single writer; WAL mode enabled for concurrency safety.
-- **D5 — No fallbacks (§8):** No silent fallbacks. Invalid input, missing DB, or failed binds fail fast with explicit error envelopes. Any fallback requires double confirmation.
-- **D6 — Source discipline (§3):** 500-line file limit; separate JS/CSS/HTML files; no inline styles or scripts.
-- **D7 — Git workflow:** Branches `NNN-phone-book-*` (git-workflow skill); commits `[subfolder] description`; push to `main` after validation.
-- **D8 — Contracts (§14):** API is sourced from `proto/phone_book.yaml` (OpenAPI 3.1); backend and frontend both bind from it. No hand-typed duplicate contracts.
-- **D9 — Frontend serving (Q3 resolved):** Frontend is served as **static files from the backend** via `go:embed`. Single Go binary, single process, single port. No separate frontend deployment/service.
-- **D10 — No KIND / no Kubernetes (Q5 resolved):** Per explicit user direction, this app runs directly on workspace-5080 and is tested locally. No `kind/` testbed, no `k8s/` manifests. This overrides guide-lines.md §5 for this app only, by explicit user confirmation. Testing is workspace-local (`go test` + local server + `curl`/HTTP checks).
+- **D3 — Language gate (§6) — CLEARED:** Backend in **Go**; UI rendered server-side from **Go structs with JSON tags** (no client-side framework). User explicitly approved (Q1). The §6 language gate is satisfied.
+- **D4 — Persistence:** Embedded SQLite via **pure-Go `modernc.org/sqlite`** (no CGo, no C compiler); single writer; WAL mode.
+- **D5 — No connection pool (user direction):** Demo app — use a single DB connection (`db.SetMaxOpenConns(1)` is acceptable, or open/execute per request). No pooling concerns.
+- **D6 — No `go:embed` (user direction):** Frontend is server-side rendered from Go structs; no static asset embedding needed.
+- **D7 — Server-side rendered UI (user direction):** Go structs annotated with JSON tags drive the UI rendering; handlers return HTML directly. No TypeScript, no SPA, no client-side build.
+- **D8 — API-only testing (user direction):** Tests cover backend API endpoints only (`go test` + HTTP checks via `net/http/httptest` + `curl`). No browser/UI automation.
+- **D9 — No fallbacks (§8):** No silent fallbacks. Invalid input, missing DB, or failed binds fail fast with explicit error envelopes. Any fallback requires double confirmation.
+- **D10 — Source discipline (§3):** 500-line file limit; no inline JS/CSS in HTML; one package per logical concern.
+- **D11 — Git workflow:** Branches `NNN-phone-book-*` (git-workflow skill); commits `[subfolder] description`; push to `main` after validation.
+- **D12 — Contracts (§14):** API is sourced from `proto/phone_book.yaml` (OpenAPI 3.1); backend handlers conform to it. For a demo app with server-side rendering, codegen is optional — the OpenAPI file is the reference spec the code is written to match.
+- **D13 — Deployment target (user direction):** Deploy to Kubernetes via a **user-provided kubeconfig**. `k8s/` manifests are production-compatible. No KIND for testing — testing is workspace-local API tests; deployment is direct `kubectl apply` against the user's cluster.
+- **D14 — Toolchain (verified):** Go 1.26.5 + kubectl 1.36.2 already present on workspace-5080. No installation required.
 
 ## Open Questions (guide-lines.md §1, §22) — ALL RESOLVED
 
-- **Q1 (§6 language gate) — RESOLVED:** Backend = **Go**; Frontend = **vanilla TypeScript**. Language gate cleared.
+- **Q1 (§6 language gate) — RESOLVED:** Backend = **Go**; UI = **server-side rendered from Go structs with JSON tags**. Language gate cleared.
 - **Q2 (contract format) — RESOLVED:** **OpenAPI 3.1 YAML** under `proto/phone_book.yaml` (default accepted).
-- **Q3 (frontend serving) — RESOLVED:** **Static files served from the backend** (single binary via `go:embed`).
+- **Q3 (frontend serving) — RESOLVED:** **Server-side rendered from Go structs** — no `go:embed`, no static file serving, no separate frontend build.
 - **Q4 (entry fields) — RESOLVED:** **`id`, `name`, `phone_number`, `created_at`, `updated_at`** (default accepted).
-- **Q5 (testbed) — RESOLVED:** **No KIND.** Workspace-local testing only; the app runs on workspace-5080, not a VM/K8s cluster.
+- **Q5 (testbed) — RESOLVED:** **No KIND.** Workspace-local API tests only. Deployment via user-provided kubeconfig.
+- **Q6 (toolchain) — RESOLVED:** Go 1.26.5 + kubectl 1.36.2 already installed; no installation needed.
 
 No open questions remain. All gates for proceeding to P1 are cleared.
 
@@ -117,6 +126,8 @@ No open questions remain. All gates for proceeding to P1 are cleared.
 | GET | `/entries/{id}` | — | `200` Entry | Fetch one entry |
 | PUT | `/entries/{id}` | `{name, phone_number}` | `200` Entry | Edit an entry |
 | DELETE | `/entries/{id}` | — | `204` | Delete an entry |
+| GET | `/` | — | `200` text/html | Server-side rendered list UI |
+| GET | `/healthz` | — | `200` | Health check |
 
 **Entry shape (Q4 resolved):**
 ```json
@@ -131,70 +142,76 @@ Each phase has an explicit verification step. No phase begins until the prior ph
 
 ### P0 — Discovery & Plan Approval
 - Write this grand plan.
-- Resolve Open Questions Q1–Q5 with the user. ✅ All resolved (see above).
-- **Verify:** user explicitly approves this plan; all Q1–Q5 answers recorded. ✅ Language gate cleared.
+- Resolve Open Questions Q1–Q6 with the user. ✅ All resolved (see above).
+- **Verify:** user explicitly approves this plan; all Q1–Q6 answers recorded. ✅ Language gate cleared.
 
 ### P1 — Component Plans (§4)
-- Write `plans/phone-book-backend-implementation-plan.md` (Go endpoints, SQLite schema/migrations, WAL, error envelopes, `go:embed` static serving, workspace-local test plan).
-- Write `plans/phone-book-frontend-implementation-plan.md` (list view, add/edit/delete flows, API client, TypeScript build → `go/static/`).
+- Write `plans/phone-book-backend-implementation-plan.md` (Go endpoints, pure-Go SQLite schema/migrations, WAL, error envelopes, server-side rendered UI, `/healthz`, k8s manifests, workspace-local API test plan).
+- Write `plans/phone-book-frontend-implementation-plan.md` (server-side rendered list view with add/edit/delete, Go structs with JSON tags, minimal CSS).
 - Language gate (§6) already cleared (D3); no additional approval needed before code.
 - **Verify:** both component plans committed under `plans/`; user confirms readiness to implement.
 
 ### P2 — Foundation
 - Create `proto/phone_book.yaml` (OpenAPI 3.1 contract — source of truth).
-- Create directory skeleton: `proto/`, `go/` (with `go.mod`), `phone-book-frontend/src/`, `common/`.
-- Initialize Go module; add SQLite driver dependency.
+- Create directory skeleton: `proto/`, `go/` (with `go.mod`), `go/handlers/`, `go/store/`, `go/ui/`, `k8s/`, `common/`.
+- Initialize Go module; add `modernc.org/sqlite` dependency.
 - **Verify:** `go build ./...` succeeds with a stub `main.go`; `git status` shows the skeleton committed.
 
 ### P3 — Core Behavior
-- Backend: implement CRUD handlers per contract; SQLite schema + migrations; WAL mode; embed frontend assets via `go:embed`; serve static files at `/` and API at `/entries`.
-- Frontend: implement list view + add/edit/delete in TypeScript; build script `phone-book-frontend/build.sh` outputs to `go/static/`.
-- **Verify:** `go test ./...` passes for backend handler unit tests; start the binary on the workspace and `curl` a full create/read/update/delete cycle against `localhost`.
+- Backend: implement CRUD handlers per contract; SQLite schema + migrations (pure-Go `modernc.org/sqlite`); WAL mode; single connection (D5); `/healthz`.
+- UI: server-side render the entry list with add/edit/delete from Go structs with JSON tags; minimal separate CSS file (D7).
+- **Verify:** `go test ./...` passes for backend handler unit tests (API-only, D8); start the binary on the workspace and `curl` a full create/read/update/delete cycle against `localhost`.
 
 ### P4 — Safety & Failure Handling (§8, §14)
 - Input validation, error envelopes, timeouts on all I/O, idempotency of DELETE/PUT by id.
 - Fail-fast on missing DB file or failed migration; no silent fallbacks.
-- **Verify:** failure-injection tests (bad input, missing DB, concurrent writes) produce explicit errors, not silent successes.
+- **Verify:** failure-injection API tests (bad input, missing DB) produce explicit errors, not silent successes.
 
-### P5 — Observability & Ops
-- Health/readiness endpoint (`/healthz`).
+### P5 — Observability & Ops (§15)
+- Health endpoint (`/healthz`).
 - Structured logs (JSON to stdout); basic request/error counts.
-- **Verify:** `/healthz` returns 200; logs are structured JSON; a local smoke test shows counts incrementing.
+- k8s manifests: Deployment, Service, PVC for SQLite, probes, resources.
+- **Verify:** `/healthz` returns 200; logs are structured JSON; `k8s/` manifests validate.
 
-### P6 — Validation (workspace-local; no KIND per D10)
-- Integration test: start the backend binary on the workspace, exercise the full add/edit/delete flow from the frontend UI (or scripted HTTP client) to the backend to SQLite; assert persistence across a process restart (SQLite file survives).
-- Top-level `go test ./...` suite including integration tests; teardown of test DB on completion.
-- **Verify:** full test suite passes on workspace-5080; restart the process and confirm previously created entries persist.
+### P6 — Validation & Deployment (workspace-local tests + kubeconfig deploy; no KIND per D13)
+- Integration test (API-only, D8): start the backend binary on workspace-5080, exercise the full add/edit/delete flow via HTTP; assert data persists across a process restart (SQLite file on disk).
+- Top-level `go test ./...` suite; teardown of test DB on completion.
+- Deploy to user-provided cluster: `kubectl apply -f k8s/` using the user-provided kubeconfig; verify pods healthy and Service reachable.
+- **Verify:** full test suite passes on workspace-5080; restart process and confirm entries persist; deployed pods pass health probes on the target cluster.
 
-## Validation Strategy (guide-lines.md §17; D10 — workspace-local, no KIND)
+## Validation Strategy (guide-lines.md §17; D8/D13 — API-only, workspace-local, no KIND)
 
-- **Static:** `go vet` + `gofmt` check; TypeScript type-check; validate `proto/phone_book.yaml` against OpenAPI 3.1 schema.
-- **Unit:** Go handler tests (per endpoint), SQLite migration/store tests, frontend flow tests.
-- **Integration (workspace-local):** start the backend binary on workspace-5080; exercise the full add/edit/delete flow end-to-end via HTTP; assert data persists across a process restart (SQLite file on disk).
-- **Failure:** invalid payloads, duplicate ids, missing DB, concurrent writes → explicit error envelopes, no silent fallbacks.
-- **Ops:** `/healthz` returns 200 under normal operation; structured logs emitted.
+- **Static:** `go vet` + `gofmt` check; validate `proto/phone_book.yaml` against OpenAPI 3.1; `kubectl apply --dry-run=client -f k8s/`.
+- **Unit (API-only, D8):** Go handler tests (per endpoint) using `net/http/httptest`; SQLite migration/store tests.
+- **Integration (workspace-local):** start the backend binary on workspace-5080; exercise the full add/edit/delete flow end-to-end via HTTP (`curl`/`httptest`); assert data persists across a process restart.
+- **Failure:** invalid payloads, duplicate ids, missing DB → explicit error envelopes, no silent fallbacks.
+- **Deployment validation:** `kubectl` against user-provided kubeconfig — pods Ready, `/healthz` responds, Service has an endpoint.
 
 ## Rollout / Rollback (guide-lines.md §18)
 
-- **Rollout:** build frontend assets (`phone-book-frontend/build.sh`) → build Go binary (`go build`) → run the binary on the workspace serving on a local port.
-- **Rollback:** stop the process, `git checkout` the previous commit, rebuild and restart. SQLite file on disk is preserved across rollback (additive migrations only; no destructive schema changes without backup).
-- **Data safety:** SQLite file lives on the workspace filesystem; backup the `.db` file before any migration; rollback never deletes the DB file unless explicitly confirmed.
+- **Rollout (workspace-local dev):** `go build` → run binary on workspace serving a local port.
+- **Rollout (K8s deploy):** build container image → push to registry → `kubectl apply -f k8s/` using user-provided kubeconfig → verify probes → Service reachable.
+- **Rollback (K8s):** `kubectl rollout undo deployment/phone-book` (or re-apply prior manifest revision); SQLite file on PVC is preserved (additive migrations only; no destructive schema changes without backup).
+- **Data safety:** SQLite file lives on a PVC in K8s / on the workspace filesystem locally; backup before any migration; rollback never deletes the DB file unless explicitly confirmed.
 
 ## Risks (guide-lines.md §1)
 
-- **R1 — Language gate:** ✅ Resolved (D3). Go + TypeScript approved.
-- **R2 — SQLite write contention:** Concurrent writes can serialize. *Mitigation:* single writer (A4), WAL mode (D4), short transactions.
-- **R3 — Contract drift:** Backend/frontend diverge from `proto/`. *Mitigation:* both bind from `proto/phone_book.yaml`; a check verifies generated/bound code matches the contract (D8).
-- **R4 — SQLite CGo toolchain:** If the chosen SQLite driver requires CGo, the workspace must have a C compiler. *Mitigation:* confirm toolchain at P2; if absent, use a pure-Go SQLite driver (e.g. `modernc.org/sqlite`) — this is a tooling choice, not a fallback, and will be noted in the backend component plan.
-- **R5 — No K8s/KIND validation:** Workspace-local testing does not catch Kubernetes-specific issues (probes, volumes, scheduling). *Mitigation:* accepted per user direction (D10); K8s deployment is a non-goal for this app. If K8s deployment is needed later, a separate plan will add `k8s/` + KIND per guide-lines §5.
+- **R1 — Language gate:** ✅ Resolved (D3). Go + server-side rendered UI approved.
+- **R2 — SQLite write contention:** Demo app, single connection (D5), WAL mode — low risk.
+- **R3 — Contract drift:** Backend diverges from `proto/`. *Mitigation:* handlers conform to OpenAPI; spec is the reference (D12).
+- **R4 — Pure-Go SQLite performance:** `modernc.org/sqlite` is slower than CGo `mattn/go-sqlite3` but avoids the C toolchain dependency entirely. *Accepted* for a demo app (D4).
+- **R5 — Kubeconfig target unknown:** Until the user provides the kubeconfig, the deployment cluster/context is unverified. *Mitigation:* user supplies kubeconfig at P6; verify context + connectivity before any `apply` (per kubectl safety rules).
+- **R6 — Container image registry:** `k8s/` Deployment needs an image to pull; registry/push access is not yet confirmed. *Mitigation:* resolve registry target in the backend component plan (P1) or at P6.
 
 ## Current Checkpoint (guide-lines.md §1)
 
-- **Status:** Grand plan updated with all Open Questions (Q1–Q5) resolved. Language gate (§6) cleared.
+- **Status:** Grand plan updated with all Open Questions (Q1–Q6) resolved. Language gate (§6) cleared. Toolchain verified.
 - **Gates cleared:**
-  1. ✅ User approved the plan direction and answered Q1–Q5.
-  2. ✅ Language gate (Q1) cleared — Go backend, TypeScript frontend.
+  1. ✅ User approved the plan direction and answered Q1–Q6.
+  2. ✅ Language gate (Q1) cleared — Go backend, server-side rendered UI from Go structs.
+  3. ✅ Toolchain present (Go 1.26.5, kubectl 1.36.2).
 - **Remaining gate before code:** component plans (P1) must be written and approved per component (guide-lines.md §4).
+- **Awaiting from user:** kubeconfig for the deployment target cluster (needed at P6, not before).
 - **Next action:** proceed to P1 — write `phone-book-backend-implementation-plan.md` and `phone-book-frontend-implementation-plan.md`.
 
 ---
