@@ -9,17 +9,17 @@
 ## Goal
 
 Deliver a phone book service composed of:
-- A **backend service** exposing REST endpoints for phone-book entries, persisted in **SQLite**.
-- A **frontend** that displays the list of phone entries and supports **add / edit / delete** actions.
+- A **backend service** (Go) exposing REST endpoints for phone-book entries, persisted in **SQLite**.
+- A **frontend** (vanilla TypeScript) that displays the list of phone entries and supports **add / edit / delete** actions.
 
-The service runs on Kubernetes and is validated against a KIND testbed before rollout.
+The frontend is served as **static files from the backend** (single binary). The service runs directly on workspace-5080 and is tested locally — no Kubernetes/KIND deployment.
 
 ## Scope
 
 - Backend: CRUD endpoints over a single `phone_book_entries` table in SQLite.
 - Frontend: single-page UI listing entries with add/edit/delete controls.
-- Container images, Kubernetes manifests, KIND testbed, integration tests.
-- Contract-first definition under `proto/` (source of truth for the API).
+- OpenAPI contract under `proto/` (source of truth for the API).
+- Workspace-local integration tests (no KIND — per user direction).
 
 ## Non-Goals
 
@@ -27,14 +27,16 @@ The service runs on Kubernetes and is validated against a KIND testbed before ro
 - Sync, import/export, CSV, contacts merging, deduplication.
 - Pagination/search/filtering beyond a simple list (not required by the ask).
 - Mobile-native clients; a single web UI only.
-- High-availability clustering of SQLite (single embedded instance on a volume).
+- High-availability clustering of SQLite (single embedded instance).
+- Kubernetes deployment / KIND testbed (user: "this is working on a workspace, not a VM").
+- Container images / Dockerfiles (workspace-local execution; can be added later if needed).
 
 ## Assumptions
 
 - A1. Repository, branch, and root directory are established: `github.com/sharon-shakudo/example`, branch `main`, root `/workspace/example` (per guide-lines.md §2).
-- A2. The workspace-5080 pod can build container images and run KIND.
-- A3. SQLite is acceptable as the sole persistence layer (embedded, file-backed by a PVC).
-- A4. Only one writer (the backend pod) accesses the SQLite file at a time.
+- A2. Workspace-5080 has Go (1.21+) and a C toolchain available for SQLite CGo bindings (or a pure-Go SQLite driver is used).
+- A3. SQLite is acceptable as the sole persistence layer (embedded, file-backed on the workspace filesystem).
+- A4. Only one writer (the backend process) accesses the SQLite file at a time.
 - A5. No external secrets or cloud credentials are required for this service.
 
 ## Implementation Location (guide-lines.md §2)
@@ -54,67 +56,59 @@ The service runs on Kubernetes and is validated against a KIND testbed before ro
 │   ├── phone-book-backend-implementation-plan.md       # component plan (P1)
 │   └── phone-book-frontend-implementation-plan.md      # component plan (P1)
 ├── proto/                                              # API contract source of truth
-│   └── phone_book.yaml                                 # OpenAPI/contract (Q2)
-├── k8s/                                                # production-compatible manifests
-│   ├── namespace.yaml
-│   ├── backend-deployment.yaml
-│   ├── backend-service.yaml
-│   ├── frontend-deployment.yaml
-│   ├── frontend-service.yaml
-│   └── sqlite-pvc.yaml
-├── kind/                                               # testbed (guide-lines.md §5)
-│   ├── kind-config.yaml                                # 3 control-plane + 3 worker
-│   ├── start.sh
-│   └── stop.sh
-├── phone-book-backend/                                 # backend service
-│   ├── Dockerfile
-│   ├── build.sh
-│   └── src/                                            # language-specific (Q1)
-├── phone-book-frontend/                                # frontend service
-│   ├── Dockerfile
-│   ├── build.sh
-│   └── src/                                            # separate JS/CSS/HTML (§3)
+│   └── phone_book.yaml                                 # OpenAPI 3.1 (Q2 resolved)
+├── go/                                                 # Go backend source (Q1 resolved)
+│   ├── go.mod
+│   ├── main.go                                         # entrypoint, serves static + API
+│   ├── handlers/                                       # HTTP handlers per endpoint
+│   ├── store/                                          # SQLite layer (WAL, migrations)
+│   └── static/                                         # embedded frontend assets (built)
+├── phone-book-frontend/                                # frontend source
+│   ├── build.sh                                        # builds static assets -> go/static/
+│   └── src/                                            # separate HTML/CSS/TS (§3)
+│       ├── index.html
+│       ├── styles.css
+│       └── app.ts
 └── common/                                             # shared abstractions (§9)
     └── README.md
 ```
 
-**File rules (guide-lines.md §3):** every source file ≤ 500 lines; no inline JS/CSS in HTML; one language package per logical concern.
+**File rules (guide-lines.md §3):** every source file ≤ 500 lines; no inline JS/CSS in HTML; one package per logical concern. Frontend assets are embedded into the Go binary via `go:embed` and served by the backend — no separate frontend deployment.
 
 ## Required Implementation Areas (guide-lines.md §4 — grand plan)
 
 This is a **grand plan** (multiple components). Per §4, each component requires its own detailed implementation plan with a per-component approval gate before any code is written for it:
 
 1. **Backend component** → `plans/phone-book-backend-implementation-plan.md`
-   - REST endpoints, SQLite schema/migrations, connection pooling, error envelopes.
+   - Go REST handlers, SQLite schema/migrations, WAL mode, error envelopes, static asset serving, `go:embed`.
 2. **Frontend component** → `plans/phone-book-frontend-implementation-plan.md`
-   - Entry list view, add/edit/delete flows, API client, build/bundling.
-3. **Testbed + manifests** → covered in the backend component plan (KIND + k8s/).
+   - Entry list view, add/edit/delete flows, API client, TypeScript build → static assets consumed by backend.
+3. **Contract + integration tests** → covered across both component plans (`proto/` + workspace-local test suite).
 
 ## Decisions (guide-lines.md §1, §14)
 
 - **D1 — Classification:** App integration (§10).
 - **D2 — Grand plan:** Two component plans required (§4); no code until each component plan is approved.
-- **D3 — Language gate (§6):** Target language(s) are **NOT chosen** in this plan. Per §6, the user must explicitly approve the target language(s) after this plan is approved and before any code is written. Tracked as Open Question Q1.
-- **D4 — Persistence:** Embedded SQLite on a PVC; single writer; WAL mode enabled for concurrency safety.
+- **D3 — Language gate (§6) — CLEARED:** Backend in **Go**; frontend in **vanilla TypeScript**. User explicitly approved (Q1). The §6 language gate is now satisfied.
+- **D4 — Persistence:** Embedded SQLite on the workspace filesystem; single writer; WAL mode enabled for concurrency safety.
 - **D5 — No fallbacks (§8):** No silent fallbacks. Invalid input, missing DB, or failed binds fail fast with explicit error envelopes. Any fallback requires double confirmation.
 - **D6 — Source discipline (§3):** 500-line file limit; separate JS/CSS/HTML files; no inline styles or scripts.
-- **D7 — Git workflow:** Branches `NNN-phone-book-*` (git-workflow skill); commits `[subfolder] description`; push to `main` only after validation unless the user directs otherwise.
-- **D8 — Contracts (§14):** API is sourced from `proto/`; backend and frontend both generate/bind from it. No hand-typed duplicate contracts.
+- **D7 — Git workflow:** Branches `NNN-phone-book-*` (git-workflow skill); commits `[subfolder] description`; push to `main` after validation.
+- **D8 — Contracts (§14):** API is sourced from `proto/phone_book.yaml` (OpenAPI 3.1); backend and frontend both bind from it. No hand-typed duplicate contracts.
+- **D9 — Frontend serving (Q3 resolved):** Frontend is served as **static files from the backend** via `go:embed`. Single Go binary, single process, single port. No separate frontend deployment/service.
+- **D10 — No KIND / no Kubernetes (Q5 resolved):** Per explicit user direction, this app runs directly on workspace-5080 and is tested locally. No `kind/` testbed, no `k8s/` manifests. This overrides guide-lines.md §5 for this app only, by explicit user confirmation. Testing is workspace-local (`go test` + local server + `curl`/HTTP checks).
 
-## Open Questions (guide-lines.md §1, §22)
+## Open Questions (guide-lines.md §1, §22) — ALL RESOLVED
 
-These **must be resolved before implementation can proceed**. Each is a gate.
+- **Q1 (§6 language gate) — RESOLVED:** Backend = **Go**; Frontend = **vanilla TypeScript**. Language gate cleared.
+- **Q2 (contract format) — RESOLVED:** **OpenAPI 3.1 YAML** under `proto/phone_book.yaml` (default accepted).
+- **Q3 (frontend serving) — RESOLVED:** **Static files served from the backend** (single binary via `go:embed`).
+- **Q4 (entry fields) — RESOLVED:** **`id`, `name`, `phone_number`, `created_at`, `updated_at`** (default accepted).
+- **Q5 (testbed) — RESOLVED:** **No KIND.** Workspace-local testing only; the app runs on workspace-5080, not a VM/K8s cluster.
 
-- **Q1 (§6 language gate — BLOCKING):** Which target language(s) for backend and frontend?
-  - Backend candidates: Go, Rust, Node.js/TypeScript, Python.
-  - Frontend candidates: vanilla JS/TS, or a framework (React/Vue/Svelte).
-  - Default proposal if none preferred: backend in **Go**, frontend in **vanilla TypeScript**.
-- **Q2 (contract format):** OpenAPI 3.x YAML under `proto/phone_book.yaml`, or Protobuf? Default proposal: **OpenAPI 3.1 YAML**.
-- **Q3 (frontend serving):** Serve frontend as static files from the backend container, or as a separate Kubernetes Service + Deployment? Default proposal: **separate Deployment + Service** for clean separation.
-- **Q4 (entry fields):** Proposed schema: `id` (UUID, PK), `name` (text, required), `phone_number` (text, required). Add `created_at`/`updated_at`? Add `email`/`label`? Default proposal: **id, name, phone_number, created_at, updated_at**.
-- **Q5 (testbed):** Is KIND already installed on workspace-5080, or must `kind/` provision it? Default proposal: **`kind/start.sh` installs KIND if absent**.
+No open questions remain. All gates for proceeding to P1 are cleared.
 
-## Proposed API Contract (subject to Q2; provisional, sourced from `proto/`)
+## API Contract (sourced from `proto/phone_book.yaml`, OpenAPI 3.1)
 
 | Method | Path | Body | Response | Description |
 |---|---|---|---|---|
@@ -124,7 +118,7 @@ These **must be resolved before implementation can proceed**. Each is a gate.
 | PUT | `/entries/{id}` | `{name, phone_number}` | `200` Entry | Edit an entry |
 | DELETE | `/entries/{id}` | — | `204` | Delete an entry |
 
-**Entry shape (provisional, subject to Q4):**
+**Entry shape (Q4 resolved):**
 ```json
 { "id": "uuid", "name": "string", "phone_number": "string", "created_at": "iso8601", "updated_at": "iso8601" }
 ```
@@ -137,76 +131,72 @@ Each phase has an explicit verification step. No phase begins until the prior ph
 
 ### P0 — Discovery & Plan Approval
 - Write this grand plan.
-- Resolve Open Questions Q1–Q5 with the user.
-- **Verify:** user explicitly approves this plan; all Q1–Q5 answers recorded in a Decision Log update.
+- Resolve Open Questions Q1–Q5 with the user. ✅ All resolved (see above).
+- **Verify:** user explicitly approves this plan; all Q1–Q5 answers recorded. ✅ Language gate cleared.
 
-### P1 — Component Plans & Language Gate (§4, §6)
-- Write `plans/phone-book-backend-implementation-plan.md` (endpoints, SQLite schema, migrations, WAL, error envelopes, Dockerfile, k8s manifests, KIND setup).
-- Write `plans/phone-book-frontend-implementation-plan.md` (list view, add/edit/delete flows, API client, build, Dockerfile, k8s manifests).
-- Obtain explicit user approval of target language(s) (Q1) — **this is the §6 gate; no code is written in this phase.**
-- **Verify:** both component plans committed under `plans/`; user confirms language choice in writing.
+### P1 — Component Plans (§4)
+- Write `plans/phone-book-backend-implementation-plan.md` (Go endpoints, SQLite schema/migrations, WAL, error envelopes, `go:embed` static serving, workspace-local test plan).
+- Write `plans/phone-book-frontend-implementation-plan.md` (list view, add/edit/delete flows, API client, TypeScript build → `go/static/`).
+- Language gate (§6) already cleared (D3); no additional approval needed before code.
+- **Verify:** both component plans committed under `plans/`; user confirms readiness to implement.
 
 ### P2 — Foundation
-- Create `proto/phone_book.yaml` (contract source of truth).
-- Create directory skeleton: `proto/`, `k8s/`, `kind/`, `phone-book-backend/`, `phone-book-frontend/`, `common/`.
-- Create `kind/{kind-config.yaml,start.sh,stop.sh}` (3 control-plane + 3 worker, §5).
-- **Verify:** `kind/start.sh` brings up a cluster; `kind/stop.sh` tears it down; `git status` shows the skeleton committed.
+- Create `proto/phone_book.yaml` (OpenAPI 3.1 contract — source of truth).
+- Create directory skeleton: `proto/`, `go/` (with `go.mod`), `phone-book-frontend/src/`, `common/`.
+- Initialize Go module; add SQLite driver dependency.
+- **Verify:** `go build ./...` succeeds with a stub `main.go`; `git status` shows the skeleton committed.
 
 ### P3 — Core Behavior
-- Backend: implement CRUD endpoints per contract; SQLite schema + migrations; WAL mode; bind contract from `proto/`.
-- Frontend: implement list view + add/edit/delete; bind to contract; separate JS/CSS/HTML.
-- Container images build (`phone-book-backend/build.sh`, `phone-book-frontend/build.sh`).
-- **Verify:** unit tests for backend handlers + frontend flows pass; `curl` against a local backend round-trips a full create/read/update/delete cycle.
+- Backend: implement CRUD handlers per contract; SQLite schema + migrations; WAL mode; embed frontend assets via `go:embed`; serve static files at `/` and API at `/entries`.
+- Frontend: implement list view + add/edit/delete in TypeScript; build script `phone-book-frontend/build.sh` outputs to `go/static/`.
+- **Verify:** `go test ./...` passes for backend handler unit tests; start the binary on the workspace and `curl` a full create/read/update/delete cycle against `localhost`.
 
 ### P4 — Safety & Failure Handling (§8, §14)
 - Input validation, error envelopes, timeouts on all I/O, idempotency of DELETE/PUT by id.
 - Fail-fast on missing DB file or failed migration; no silent fallbacks.
 - **Verify:** failure-injection tests (bad input, missing DB, concurrent writes) produce explicit errors, not silent successes.
 
-### P5 — Observability & Ops (§15)
-- Health/readiness probes on backend; liveness on frontend.
-- Structured logs; basic metrics (request count, error count) exposed at `/metrics` or equivalent.
-- k8s manifests include probes, resources, and a PVC for SQLite.
-- **Verify:** `kubectl describe` shows probes ready; logs are structured; metrics endpoint returns data.
+### P5 — Observability & Ops
+- Health/readiness endpoint (`/healthz`).
+- Structured logs (JSON to stdout); basic request/error counts.
+- **Verify:** `/healthz` returns 200; logs are structured JSON; a local smoke test shows counts incrementing.
 
-### P6 — Validation & Rollout (§5, §17, §18)
-- Integration tests on KIND: deploy manifests, run full add/edit/delete flow from frontend to backend to SQLite, assert persistence across pod restart.
-- Top-level `all-tests` suite; teardown on failure/timeout (§5).
-- Rollout to target environment; rollback procedure documented and tested.
-- **Verify:** `all-tests` passes on KIND; rollback drill succeeds (delete deployment, re-apply, data intact from PVC).
+### P6 — Validation (workspace-local; no KIND per D10)
+- Integration test: start the backend binary on the workspace, exercise the full add/edit/delete flow from the frontend UI (or scripted HTTP client) to the backend to SQLite; assert persistence across a process restart (SQLite file survives).
+- Top-level `go test ./...` suite including integration tests; teardown of test DB on completion.
+- **Verify:** full test suite passes on workspace-5080; restart the process and confirm previously created entries persist.
 
-## Validation Strategy (guide-lines.md §17)
+## Validation Strategy (guide-lines.md §17; D10 — workspace-local, no KIND)
 
-- **Static:** lint + type-check backend and frontend; validate `proto/` contract; validate k8s manifests.
-- **Unit:** backend handler tests (per endpoint), frontend component/flow tests, SQLite migration tests.
-- **Integration (KIND, §5):** deploy all manifests to the 3+3 KIND cluster; exercise the full add/edit/delete flow end-to-end; assert data persists across a backend pod restart (PVC).
+- **Static:** `go vet` + `gofmt` check; TypeScript type-check; validate `proto/phone_book.yaml` against OpenAPI 3.1 schema.
+- **Unit:** Go handler tests (per endpoint), SQLite migration/store tests, frontend flow tests.
+- **Integration (workspace-local):** start the backend binary on workspace-5080; exercise the full add/edit/delete flow end-to-end via HTTP; assert data persists across a process restart (SQLite file on disk).
 - **Failure:** invalid payloads, duplicate ids, missing DB, concurrent writes → explicit error envelopes, no silent fallbacks.
-- **Ops:** probes pass under load; logs structured; metrics scrapeable.
-- **Rollout/rollback:** rollback drill destroys and re-applies deployments, verifying PVC-backed data survives.
+- **Ops:** `/healthz` returns 200 under normal operation; structured logs emitted.
 
 ## Rollout / Rollback (guide-lines.md §18)
 
-- **Rollout:** build images → push to registry → `kubectl apply -f k8s/` → verify probes → route traffic.
-- **Rollback:** `kubectl rollout undo` per Deployment; if schema migration occurred, restore SQLite file from PVC snapshot/backup taken pre-deploy (§15: backup before modify).
-- **Data safety:** SQLite file lives on a PVC; backups are taken before any migration; rollback never deletes the PVC unless explicitly confirmed.
+- **Rollout:** build frontend assets (`phone-book-frontend/build.sh`) → build Go binary (`go build`) → run the binary on the workspace serving on a local port.
+- **Rollback:** stop the process, `git checkout` the previous commit, rebuild and restart. SQLite file on disk is preserved across rollback (additive migrations only; no destructive schema changes without backup).
+- **Data safety:** SQLite file lives on the workspace filesystem; backup the `.db` file before any migration; rollback never deletes the DB file unless explicitly confirmed.
 
 ## Risks (guide-lines.md §1)
 
-- **R1 — Language gate stalls code (§6):** If Q1 is unanswered, no code can be written. *Mitigation:* resolve Q1 at P0/P1 boundary.
+- **R1 — Language gate:** ✅ Resolved (D3). Go + TypeScript approved.
 - **R2 — SQLite write contention:** Concurrent writes can serialize. *Mitigation:* single writer (A4), WAL mode (D4), short transactions.
-- **R3 — Contract drift:** Backend/frontend diverge from `proto/`. *Mitigation:* both bind from `proto/`; CI checks generated code is up to date (D8).
-- **R4 — KIND unavailable on workspace:** Tests can't run. *Mitigation:* `kind/start.sh` installs KIND if missing (Q5); fall back is explicit and requires confirmation (§8).
-- **R5 — SQLite volume rollback complexity:** Migrations complicate rollback. *Mitigation:* backup before migrate; keep migrations additive and reversible.
+- **R3 — Contract drift:** Backend/frontend diverge from `proto/`. *Mitigation:* both bind from `proto/phone_book.yaml`; a check verifies generated/bound code matches the contract (D8).
+- **R4 — SQLite CGo toolchain:** If the chosen SQLite driver requires CGo, the workspace must have a C compiler. *Mitigation:* confirm toolchain at P2; if absent, use a pure-Go SQLite driver (e.g. `modernc.org/sqlite`) — this is a tooling choice, not a fallback, and will be noted in the backend component plan.
+- **R5 — No K8s/KIND validation:** Workspace-local testing does not catch Kubernetes-specific issues (probes, volumes, scheduling). *Mitigation:* accepted per user direction (D10); K8s deployment is a non-goal for this app. If K8s deployment is needed later, a separate plan will add `k8s/` + KIND per guide-lines §5.
 
 ## Current Checkpoint (guide-lines.md §1)
 
-- **Status:** Grand plan drafted. Awaiting user approval of this plan AND answers to Open Questions Q1–Q5.
-- **Gates before any code (guide-lines.md §6):**
-  1. User approves this grand plan.
-  2. User resolves Q1 (target language(s)) — the §6 language gate.
-  3. Component plans (P1) are written and approved per component.
-- **Next action (on user approval):** proceed to P1 — write `phone-book-backend-implementation-plan.md` and `phone-book-frontend-implementation-plan.md`.
+- **Status:** Grand plan updated with all Open Questions (Q1–Q5) resolved. Language gate (§6) cleared.
+- **Gates cleared:**
+  1. ✅ User approved the plan direction and answered Q1–Q5.
+  2. ✅ Language gate (Q1) cleared — Go backend, TypeScript frontend.
+- **Remaining gate before code:** component plans (P1) must be written and approved per component (guide-lines.md §4).
+- **Next action:** proceed to P1 — write `phone-book-backend-implementation-plan.md` and `phone-book-frontend-implementation-plan.md`.
 
 ---
 
-*This plan follows `plans/guide-lines.md`. No code will be written until the plan is approved and the §6 language gate (Q1) is cleared.*
+*This plan follows `plans/guide-lines.md`. All open questions are resolved and the §6 language gate is cleared. Next step: write the per-component implementation plans (P1) before any code is written.*
