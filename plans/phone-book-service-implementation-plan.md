@@ -105,6 +105,8 @@ This is a **grand plan** (multiple components). Per §4, each component requires
 - **D12 — Contracts (§14):** API is sourced from `proto/phone_book.yaml` (OpenAPI 3.1); backend handlers conform to it. For a demo app with server-side rendering, codegen is optional — the OpenAPI file is the reference spec the code is written to match.
 - **D13 — Deployment target (user direction):** Deploy to Kubernetes via a **user-provided kubeconfig**. `k8s/` manifests are production-compatible. No KIND for testing — testing is workspace-local API tests; deployment is direct `kubectl apply` against the user's cluster.
 - **D14 — Toolchain (verified):** Go 1.26.5 + kubectl 1.36.2 already present on workspace-5080. No installation required.
+- **D15 — HTTP server:** Go standard library `net/http` with `http.ServeMux` (Go 1.22+ method+path patterns). No web framework (gin/echo/chi/fiber). Only non-stdlib dependency is `modernc.org/sqlite` (D4).
+- **D16 — Checkpoint-gated execution:** Each phase below ends with an explicit checkpoint: **verify → report to user → wait for explicit go-ahead** before starting the next phase. No phase auto-advances. This raises one-shot confidence by localizing failures to a single phase.
 
 ## Open Questions (guide-lines.md §1, §22) — ALL RESOLVED
 
@@ -136,48 +138,63 @@ No open questions remain. All gates for proceeding to P1 are cleared.
 
 **Errors (guide-lines.md §14):** all non-2xx return a JSON error envelope `{ "error": { "code": "string", "message": "string" } }`; no HTML error pages.
 
-## Phases (guide-lines.md §12 — phased delivery)
+## Phases (guide-lines.md §12 — phased delivery, checkpoint-gated per D16)
 
-Each phase has an explicit verification step. No phase begins until the prior phase is verified.
+**Checkpoint protocol (D16):** every phase ends with **verify → report to user → wait for explicit go-ahead**. No phase auto-advances to the next. This localizes failures and raises one-shot confidence. Phase numbering uses a base letter for the stage and a suffix for the sub-step.
 
-### P0 — Discovery & Plan Approval
-- Write this grand plan.
-- Resolve Open Questions Q1–Q6 with the user. ✅ All resolved (see above).
-- **Verify:** user explicitly approves this plan; all Q1–Q6 answers recorded. ✅ Language gate cleared.
+### P0 — Discovery & Plan Approval ✅ DONE
+- Write this grand plan; resolve Open Questions Q1–Q6. ✅ All resolved.
+- **Checkpoint:** user approved the plan; language gate cleared. ✅ Passed.
 
-### P1 — Component Plans (§4)
-- Write `plans/phone-book-backend-implementation-plan.md` (Go endpoints, pure-Go SQLite schema/migrations, WAL, error envelopes, server-side rendered UI, `/healthz`, k8s manifests, workspace-local API test plan).
-- Write `plans/phone-book-frontend-implementation-plan.md` (server-side rendered list view with add/edit/delete, Go structs with JSON tags, minimal CSS).
-- Language gate (§6) already cleared (D3); no additional approval needed before code.
-- **Verify:** both component plans committed under `plans/`; user confirms readiness to implement.
+### P1 — Component Plan (§4)
+- Write `plans/phone-book-backend-implementation-plan.md` covering: Go `net/http`+`ServeMux` endpoints (D15), pure-Go `modernc.org/sqlite` schema/migrations (D4), WAL + single connection (D5), server-side rendered UI from Go structs with JSON tags (D7), `/healthz`, error envelopes, k8s manifests, workspace-local API test plan (D8). No separate frontend component plan — UI is server-side rendered (D7), so the frontend is absorbed into the backend plan.
+- Language gate (§6) already cleared (D3).
+- **Checkpoint:** component plan committed under `plans/`. Report to user. **Wait for go-ahead** before P2.
 
-### P2 — Foundation
-- Create `proto/phone_book.yaml` (OpenAPI 3.1 contract — source of truth).
-- Create directory skeleton: `proto/`, `go/` (with `go.mod`), `go/handlers/`, `go/store/`, `go/ui/`, `k8s/`, `common/`.
+### P2a — Foundation: repo skeleton + Go module
+- Create directory skeleton: `proto/`, `go/` (with `go.mod`), `go/handlers/`, `go/store/`, `go/ui/`, `k8s/`, `common/`. Add `.gitignore` for `*.db` and build artifacts.
 - Initialize Go module; add `modernc.org/sqlite` dependency.
-- **Verify:** `go build ./...` succeeds with a stub `main.go`; `git status` shows the skeleton committed.
+- **Checkpoint:** `go build ./...` succeeds with a stub `main.go`; `git status` clean and committed. Report to user. **Wait for go-ahead** before P2b.
 
-### P3 — Core Behavior
-- Backend: implement CRUD handlers per contract; SQLite schema + migrations (pure-Go `modernc.org/sqlite`); WAL mode; single connection (D5); `/healthz`.
-- UI: server-side render the entry list with add/edit/delete from Go structs with JSON tags; minimal separate CSS file (D7).
-- **Verify:** `go test ./...` passes for backend handler unit tests (API-only, D8); start the binary on the workspace and `curl` a full create/read/update/delete cycle against `localhost`.
+### P2b — Foundation: OpenAPI contract
+- Create `proto/phone_book.yaml` (OpenAPI 3.1 — source of truth, D12): the 5 CRUD endpoints + `GET /` (UI) + `GET /healthz`; Entry shape per Q4; JSON error envelopes.
+- **Checkpoint:** contract validates against OpenAPI 3.1 schema; committed. Report to user. **Wait for go-ahead** before P3a.
 
-### P4 — Safety & Failure Handling (§8, §14)
-- Input validation, error envelopes, timeouts on all I/O, idempotency of DELETE/PUT by id.
-- Fail-fast on missing DB file or failed migration; no silent fallbacks.
-- **Verify:** failure-injection API tests (bad input, missing DB) produce explicit errors, not silent successes.
+### P3a — Core: SQLite store layer
+- Implement `go/store/`: schema, migration on startup, WAL mode, single connection (D5), CRUD methods (List/Get/Create/Update/Delete).
+- **Checkpoint:** `go test ./store/` passes for store unit tests (in-memory or temp-file SQLite, cleaned up on teardown). Report to user. **Wait for go-ahead** before P3b.
 
-### P5 — Observability & Ops (§15)
-- Health endpoint (`/healthz`).
-- Structured logs (JSON to stdout); basic request/error counts.
-- k8s manifests: Deployment, Service, PVC for SQLite, probes, resources.
-- **Verify:** `/healthz` returns 200; logs are structured JSON; `k8s/` manifests validate.
+### P3b — Core: HTTP handlers + server-side rendered UI
+- Implement `go/handlers/`: 5 CRUD endpoints per contract using `net/http`+`ServeMux` (D15); JSON encode/decode; error envelopes.
+- Implement `go/ui/`: server-side render the entry list with add/edit/delete forms from Go structs with JSON tags (D7); minimal separate CSS file.
+- Wire `main.go`: routes `/` (UI), `/entries` + `/entries/{id}` (API), `/healthz`.
+- **Checkpoint:** `go test ./...` passes for handler unit tests (API-only, D8); start the binary on the workspace and `curl` a full create/read/update/delete cycle against `localhost`. Report to user. **Wait for go-ahead** before P4a.
 
-### P6 — Validation & Deployment (workspace-local tests + kubeconfig deploy; no KIND per D13)
+### P4a — Safety & failure handling (§8, §14)
+- Input validation (non-empty name/phone_number, valid UUID path param); error envelopes for all non-2xx; HTTP server timeouts (read/write/idle); idempotency of DELETE/PUT by id.
+- Fail-fast on missing DB file or failed migration; no silent fallbacks (D9).
+- **Checkpoint:** failure-injection API tests (bad input, missing DB, malformed UUID) produce explicit error envelopes, not silent successes. Report to user. **Wait for go-ahead** before P5a.
+
+### P5a — Observability & ops (§15)
+- `/healthz` returns 200 with DB-connected status; structured JSON logs to stdout; basic request/error counters.
+- Write `k8s/` manifests: Namespace, Deployment, Service, PVC for SQLite, liveness/readiness probes, resource requests.
+- **Checkpoint:** `/healthz` returns 200; logs are structured JSON; `kubectl apply --dry-run=client -f k8s/` validates manifests. Report to user. **Wait for go-ahead** before P6a.
+
+### P6a — Workspace-local integration validation (no KIND per D13)
 - Integration test (API-only, D8): start the backend binary on workspace-5080, exercise the full add/edit/delete flow via HTTP; assert data persists across a process restart (SQLite file on disk).
-- Top-level `go test ./...` suite; teardown of test DB on completion.
-- Deploy to user-provided cluster: `kubectl apply -f k8s/` using the user-provided kubeconfig; verify pods healthy and Service reachable.
-- **Verify:** full test suite passes on workspace-5080; restart process and confirm entries persist; deployed pods pass health probes on the target cluster.
+- Top-level `go test ./...` suite including integration tests; teardown of test DB on completion.
+- **Checkpoint:** full test suite passes on workspace-5080; restart the process and confirm previously created entries persist. Report to user. **Wait for go-ahead (and kubeconfig)** before P6b.
+
+### P6b — Deploy to user cluster (requires kubeconfig from user)
+- **Prerequisite:** user provides kubeconfig for the target cluster.
+- Build the container image; push to the cluster's image registry (registry details confirmed from kubeconfig/cluster at this point).
+- `kubectl apply -f k8s/` using the user-provided kubeconfig; verify pods become healthy and Service is reachable.
+- **Checkpoint:** `kubectl get pods` shows Running+Ready; `kubectl get svc` shows the Service; a remote `curl` to the Service hits `/healthz` and `/entries`. Report to user. **Wait for go-ahead** before P6c.
+
+### P6c — Post-deploy validation & rollback drill
+- Against the deployed service: exercise the full add/edit/delete flow via the Service URL; assert persistence across a pod restart (PVC-backed SQLite).
+- Rollback drill: `kubectl rollout undo` the Deployment; verify the previous revision comes back healthy; confirm PVC data survives.
+- **Checkpoint:** deployed CRUD flow works end-to-end; rollback drill succeeds with data intact. Report to user. **Done.**
 
 ## Validation Strategy (guide-lines.md §17; D8/D13 — API-only, workspace-local, no KIND)
 
@@ -205,15 +222,17 @@ Each phase has an explicit verification step. No phase begins until the prior ph
 
 ## Current Checkpoint (guide-lines.md §1)
 
-- **Status:** Grand plan updated with all Open Questions (Q1–Q6) resolved. Language gate (§6) cleared. Toolchain verified.
+- **Status:** Grand plan restructured into checkpoint-gated phases (D16). All Open Questions (Q1–Q6) resolved. Language gate (§6) cleared. Toolchain verified. HTTP server decision recorded (D15: `net/http` + `ServeMux`).
 - **Gates cleared:**
   1. ✅ User approved the plan direction and answered Q1–Q6.
   2. ✅ Language gate (Q1) cleared — Go backend, server-side rendered UI from Go structs.
   3. ✅ Toolchain present (Go 1.26.5, kubectl 1.36.2).
-- **Remaining gate before code:** component plans (P1) must be written and approved per component (guide-lines.md §4).
-- **Awaiting from user:** kubeconfig for the deployment target cluster (needed at P6, not before).
-- **Next action:** proceed to P1 — write `phone-book-backend-implementation-plan.md` and `phone-book-frontend-implementation-plan.md`.
+  4. ✅ Phases restructured into checkpoint-gated sub-phases (P1 → P6c), each ending with verify → report → wait for go-ahead.
+- **Phase protocol (D16):** every phase ends with a checkpoint: verify → report to user → wait for explicit go-ahead before the next phase. No auto-advance.
+- **Remaining gate before code:** P1 component plan must be written and approved (guide-lines.md §4).
+- **Awaiting from user:** kubeconfig for the deployment target cluster (needed at P6b, not before).
+- **Next action:** on user go-ahead, proceed to P1 — write `plans/phone-book-backend-implementation-plan.md`.
 
 ---
 
-*This plan follows `plans/guide-lines.md`. All open questions are resolved and the §6 language gate is cleared. Next step: write the per-component implementation plans (P1) before any code is written.*
+*This plan follows `plans/guide-lines.md`. All open questions are resolved and the §6 language gate is cleared. Execution is checkpoint-gated (D16): each phase reports and waits for explicit go-ahead before the next.*
