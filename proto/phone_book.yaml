@@ -1,0 +1,205 @@
+openapi: 3.1.0
+info:
+  title: Phone Book Service API
+  version: 1.0.0
+  description: |
+    REST API for a phone book service backed by SQLite (pure-Go driver) and
+    rendered with a server-side UI from Go structs. This is the source of truth
+    for the API (decision D12 in plans/phone-book-service-implementation-plan.md).
+  contact:
+    name: Phone Book Service
+servers:
+  - url: http://localhost:8080
+    description: Workspace-local default
+paths:
+  /entries:
+    get:
+      operationId: listEntries
+      summary: List all phone entries
+      tags: [entries]
+      responses:
+        '200':
+          description: Array of entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Entry'
+    post:
+      operationId: createEntry
+      summary: Add a new entry
+      tags: [entries]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EntryInput'
+      responses:
+        '201':
+          description: Created entry
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Entry'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+  /entries/{id}:
+    get:
+      operationId: getEntry
+      summary: Fetch one entry
+      tags: [entries]
+      parameters:
+        - $ref: '#/components/parameters/EntryId'
+      responses:
+        '200':
+          description: The entry
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Entry'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      operationId: updateEntry
+      summary: Edit an entry
+      tags: [entries]
+      parameters:
+        - $ref: '#/components/parameters/EntryId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EntryInput'
+      responses:
+        '200':
+          description: Updated entry
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Entry'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    delete:
+      operationId: deleteEntry
+      summary: Delete an entry
+      tags: [entries]
+      parameters:
+        - $ref: '#/components/parameters/EntryId'
+      responses:
+        '204':
+          description: Deleted
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /:
+    get:
+      operationId: getUi
+      summary: Server-side rendered list UI
+      tags: [ui]
+      responses:
+        '200':
+          description: HTML page
+          content:
+            text/html:
+              schema:
+                type: string
+  /healthz:
+    get:
+      operationId: healthz
+      summary: Health check
+      tags: [health]
+      responses:
+        '200':
+          description: Service healthy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthStatus'
+components:
+  parameters:
+    EntryId:
+      name: id
+      in: path
+      required: true
+      description: UUID of the entry
+      schema:
+        type: string
+        format: uuid
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Entry not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Entry:
+      type: object
+      description: A phone book entry
+      required: [id, name, phone_number, created_at, updated_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Server-assigned UUID
+        name:
+          type: string
+          description: Contact name
+        phone_number:
+          type: string
+          description: Phone number
+        created_at:
+          type: string
+          format: date-time
+          description: ISO 8601 creation timestamp
+        updated_at:
+          type: string
+          format: date-time
+          description: ISO 8601 last-update timestamp
+    EntryInput:
+      type: object
+      description: Body for create/update
+      required: [name, phone_number]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          description: Contact name
+        phone_number:
+          type: string
+          minLength: 1
+          description: Phone number
+    Error:
+      type: object
+      description: JSON error envelope
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: Machine-readable error code
+            message:
+              type: string
+              description: Human-readable error message
+    HealthStatus:
+      type: object
+      description: Health check payload
+      required: [status]
+      properties:
+        status:
+          type: string
+          description: Service health
+          enum: [ok]
