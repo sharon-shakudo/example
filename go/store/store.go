@@ -71,6 +71,10 @@ func Open(path string) (*Store, error) {
 func (s *Store) Close() error {
 	return s.db.Close()
 }
+// Ping verifies the database connection is alive (P5a: healthz).
+func (s *Store) Ping() error {
+	return s.db.Ping()
+}
 
 // Create inserts a new entry with a server-generated UUID and timestamps.
 func (s *Store) Create(name, phone string) (*Entry, error) {

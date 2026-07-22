@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/sharon-shakudo/example/logging"
 	"github.com/sharon-shakudo/example/store"
 )
 
@@ -24,7 +25,7 @@ func setupTestServer(t *testing.T) *httptest.Server {
 	}
 	t.Cleanup(func() { _ = s.Close() })
 
-	h := New(s)
+	h := New(s, logging.New(logging.LevelInfo))
 	mux := http.NewServeMux()
 	h.Register(mux)
 
@@ -260,10 +261,10 @@ func TestHealthz(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("status = %d, want %d", resp.StatusCode, http.StatusOK)
 	}
-	var body map[string]string
+	var body map[string]any
 	decode(t, resp, &body)
 	if body["status"] != "ok" {
-		t.Fatalf("status = %q, want ok", body["status"])
+		t.Fatalf("status = %v, want ok", body["status"])
 	}
 }
 

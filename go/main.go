@@ -1,8 +1,9 @@
 // Package main is the entrypoint for the phone book service.
 //
 // P3b: wires the SQLite store, HTTP API handlers, SSR UI, static assets,
-// method-override middleware, and starts the HTTP server.
+//      method-override middleware, and starts the HTTP server.
 // P4a: adds graceful shutdown, ReadHeaderTimeout, and body size limiting.
+// P5a: adds structured JSON logging, DB-connected healthz, request counters.
 //
 // Design decisions (see plans/phone-book-backend-implementation-plan.md):
 //   - D4/D5: pure-Go SQLite, single connection, WAL mode.
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/sharon-shakudo/example/handlers"
+	"github.com/sharon-shakudo/example/logging"
 	"github.com/sharon-shakudo/example/store"
 	"github.com/sharon-shakudo/example/ui"
 )
@@ -33,6 +35,8 @@ func main() {
 	dbPath := envOrDefault("DB_PATH", "./phonebook.db")
 	staticDir := envOrDefault("STATIC_DIR", "./static")
 
+	logger := logging.New(logging.LevelInfo)
+
 	// Open store -- fail fast on DB/migration errors (D9).
 	s, err := store.Open(dbPath)
 	if err != nil {
@@ -40,65 +44,57 @@ func main() {
 	}
 	defer s.Close()
 
-	api := handlers.New(s)
+	api := handlers.New(s, logger)
 	pages, err := ui.New(s)
 	if err != nil {
 		log.Fatalf("failed to init UI: %v", err)
 	}
 
 	mux := http.NewServeMux()
-
-	// API routes (D15: method+path patterns).
 	api.Register(mux)
-
-	// SSR UI route (D7) -- exact match on "/".
 	mux.HandleFunc("GET /", pages.Index)
-
-	// Static assets -- CSS only (D10: separate file; D6: no go:embed).
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.Dir(staticDir))))
 
-	// Build the middleware chain: body size limit -> method override -> mux.
 	handler := limitBodySize(methodOverride(mux))
 
 	server := &http.Server{
 		Addr:              ":" + strings.TrimPrefix(port, ":"),
 		Handler:           handler,
-		ReadHeaderTimeout: readHeaderTimeout, // P4a: prevent slowloris
+		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readWriteTimeout,
 		WriteTimeout:      readWriteTimeout,
 		IdleTimeout:       idleTimeout,
 	}
 
-	// P4a: graceful shutdown on SIGINT/SIGTERM.
 	shutdownCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	go func() {
-		log.Printf("phone-book: listening on %s (DB: %s)", server.Addr, dbPath)
+		logger.Info("server starting", map[string]any{"addr": server.Addr, "db_path": dbPath})
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("server error: %v", err)
+			logger.Error("server error", map[string]any{"error": err.Error()})
+			os.Exit(1)
 		}
 	}()
 
 	<-shutdownCtx.Done()
-	log.Println("phone-book: shutting down...")
+	logger.Info("shutdown signal received", nil)
 
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	if err := server.Shutdown(ctx); err != nil {
-		log.Printf("phone-book: forced shutdown: %v", err)
+		logger.Error("forced shutdown", map[string]any{"error": err.Error()})
 	}
-	log.Println("phone-book: stopped")
+	logger.Info("server stopped", nil)
 }
 
 const (
-	readWriteTimeout = 15 * time.Second
+	readWriteTimeout  = 15 * time.Second
 	readHeaderTimeout = 10 * time.Second
 	idleTimeout       = 60 * time.Second
 	shutdownTimeout   = 10 * time.Second
 )
 
-// envOrDefault returns the env var value or fallback if unset/empty.
 func envOrDefault(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
@@ -106,9 +102,6 @@ func envOrDefault(key, fallback string) string {
 	return fallback
 }
 
-// methodOverride converts POST form submissions with a hidden _method field
-// into the corresponding HTTP method (PUT or DELETE), enabling HTML forms to
-// trigger update and delete actions without JavaScript (D10: no inline JS).
 func methodOverride(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
@@ -125,8 +118,6 @@ func methodOverride(next http.Handler) http.Handler {
 	})
 }
 
-// limitBodySize wraps the handler with http.MaxBytesReader to cap request
-// body size on all routes (P4a safety: prevents unbounded memory consumption).
 func limitBodySize(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)

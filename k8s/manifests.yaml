@@ -1,0 +1,112 @@
+# Kubernetes manifests for the phone book service (P5a).
+#
+# Resources:
+#   - Namespace: phone-book
+#   - PVC:       phone-book-data (SQLite persistent storage)
+#   - Deployment: phone-book (1 replica, liveness/readiness probes)
+#   - Service:    phone-book (ClusterIP, port 80 -> 8080)
+#
+# Guide-lines §15: explicit, reviewable, reversible. Resource ownership,
+# health checks, storage lifecycle, and rollout/rollback are defined here.
+#
+# NOTE: The container image is a placeholder until P6b (Dockerfile + build.sh).
+#       Replace IMAGE with the actual registry path after building.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: phone-book
+  labels:
+    app.kubernetes.io/name: phone-book
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: phone-book-data
+  namespace: phone-book
+  labels:
+    app.kubernetes.io/name: phone-book
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: phone-book
+  namespace: phone-book
+  labels:
+    app.kubernetes.io/name: phone-book
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: phone-book
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: phone-book
+    spec:
+      containers:
+        - name: phone-book
+          image: ghcr.io/sharon-shakudo/phone-book:latest  # P6b: replace with built image
+          ports:
+            - containerPort: 8080
+              protocol: TCP
+          env:
+            - name: PORT
+              value: "8080"
+            - name: DB_PATH
+              value: "/data/phonebook.db"
+            - name: STATIC_DIR
+              value: "./static"
+          volumeMounts:
+            - name: phone-book-data
+              mountPath: /data
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            timeoutSeconds: 2
+            failureThreshold: 3
+          resources:
+            requests:
+              memory: "128Mi"
+              cpu: "250m"
+            limits:
+              memory: "256Mi"
+              cpu: "500m"
+      volumes:
+        - name: phone-book-data
+          persistentVolumeClaim:
+            claimName: phone-book-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: phone-book
+  namespace: phone-book
+  labels:
+    app.kubernetes.io/name: phone-book
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: phone-book
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+      protocol: TCP

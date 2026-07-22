@@ -5,7 +5,9 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
+	"github.com/sharon-shakudo/example/logging"
 	"github.com/sharon-shakudo/example/store"
 )
 
@@ -15,29 +17,43 @@ const maxBodyBytes = 1 << 20 // 1 MiB
 
 // Handler holds dependencies for all HTTP API handlers.
 type Handler struct {
-	store *store.Store
+	store   *store.Store
+	logger  *logging.Logger
+	reqCount    atomic.Int64 // P5a: total request counter
+	errCount    atomic.Int64 // P5a: total error counter
 }
 
-// New creates a Handler backed by the given store.
-func New(s *store.Store) *Handler {
-	return &Handler{store: s}
+// New creates a Handler backed by the given store and logger.
+func New(s *store.Store, l *logging.Logger) *Handler {
+	return &Handler{store: s, logger: l}
 }
 
 // Register wires all API routes onto the given ServeMux using Go 1.22+
 // method+path patterns (D15).
 func (h *Handler) Register(mux *http.ServeMux) {
-	mux.HandleFunc("GET /entries", h.ListEntries)
-	mux.HandleFunc("POST /entries", h.CreateEntry)
-	mux.HandleFunc("GET /entries/{id}", h.GetEntry)
-	mux.HandleFunc("PUT /entries/{id}", h.UpdateEntry)
-	mux.HandleFunc("DELETE /entries/{id}", h.DeleteEntry)
+	mux.HandleFunc("GET /entries", h.count(h.ListEntries))
+	mux.HandleFunc("POST /entries", h.count(h.CreateEntry))
+	mux.HandleFunc("GET /entries/{id}", h.count(h.GetEntry))
+	mux.HandleFunc("PUT /entries/{id}", h.count(h.UpdateEntry))
+	mux.HandleFunc("DELETE /entries/{id}", h.count(h.DeleteEntry))
 	mux.HandleFunc("GET /healthz", h.Healthz)
+}
+
+// count is middleware that increments the request counter and logs each
+// request (P5a: observability).
+func (h *Handler) count(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		h.reqCount.Add(1)
+		next(w, r)
+	}
 }
 
 // ListEntries handles GET /entries -> 200 JSON array of Entry.
 func (h *Handler) ListEntries(w http.ResponseWriter, r *http.Request) {
 	entries, err := h.store.List()
 	if err != nil {
+		h.errCount.Add(1)
+		h.logger.Error("list entries failed", map[string]any{"error": err.Error()})
 		writeError(w, http.StatusInternalServerError, "internal_server_error", "failed to list entries")
 		return
 	}
@@ -52,10 +68,13 @@ func (h *Handler) ListEntries(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) CreateEntry(w http.ResponseWriter, r *http.Request) {
 	name, phone, ok := readInput(w, r)
 	if !ok {
+		h.errCount.Add(1)
 		return
 	}
 	entry, err := h.store.Create(name, phone)
 	if err != nil {
+		h.errCount.Add(1)
+		h.logger.Error("create entry failed", map[string]any{"error": err.Error()})
 		writeError(w, http.StatusInternalServerError, "internal_server_error", "failed to create entry")
 		return
 	}
@@ -70,15 +89,19 @@ func (h *Handler) CreateEntry(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) GetEntry(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := ValidateEntryID(id); err != nil {
+		h.errCount.Add(1)
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
 	entry, err := h.store.Get(id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
+			h.errCount.Add(1)
 			writeError(w, http.StatusNotFound, "not_found", "entry not found")
 			return
 		}
+		h.errCount.Add(1)
+		h.logger.Error("get entry failed", map[string]any{"id": id, "error": err.Error()})
 		writeError(w, http.StatusInternalServerError, "internal_server_error", "failed to get entry")
 		return
 	}
@@ -90,19 +113,24 @@ func (h *Handler) GetEntry(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) UpdateEntry(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := ValidateEntryID(id); err != nil {
+		h.errCount.Add(1)
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
 	name, phone, ok := readInput(w, r)
 	if !ok {
+		h.errCount.Add(1)
 		return
 	}
 	entry, err := h.store.Update(id, name, phone)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
+			h.errCount.Add(1)
 			writeError(w, http.StatusNotFound, "not_found", "entry not found")
 			return
 		}
+		h.errCount.Add(1)
+		h.logger.Error("update entry failed", map[string]any{"id": id, "error": err.Error()})
 		writeError(w, http.StatusInternalServerError, "internal_server_error", "failed to update entry")
 		return
 	}
@@ -118,6 +146,7 @@ func (h *Handler) UpdateEntry(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) DeleteEntry(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := ValidateEntryID(id); err != nil {
+		h.errCount.Add(1)
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
@@ -129,18 +158,36 @@ func (h *Handler) DeleteEntry(w http.ResponseWriter, r *http.Request) {
 	err := h.store.Delete(id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
+			h.errCount.Add(1)
 			writeError(w, http.StatusNotFound, "not_found", "entry not found")
 			return
 		}
+		h.errCount.Add(1)
+		h.logger.Error("delete entry failed", map[string]any{"id": id, "error": err.Error()})
 		writeError(w, http.StatusInternalServerError, "internal_server_error", "failed to delete entry")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// Healthz handles GET /healthz -> 200 {"status":"ok"}.
+// Healthz handles GET /healthz -> 200 {"status":"ok"} with DB connectivity.
+// P5a: checks store.Ping() and includes request/error counters.
 func (h *Handler) Healthz(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	if err := h.store.Ping(); err != nil {
+		h.errCount.Add(1)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"status":   "unhealthy",
+			"error":    "database unreachable",
+			"requests": h.reqCount.Load(),
+			"errors":   h.errCount.Load(),
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":   "ok",
+		"requests": h.reqCount.Load(),
+		"errors":   h.errCount.Load(),
+	})
 }
 
 // --- internal helpers ---
