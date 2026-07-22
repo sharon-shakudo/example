@@ -1,0 +1,92 @@
+/* Phone Book UI -- minimal stylesheet (D10: separate CSS, no inline styles). */
+
+* { box-sizing: border-box; }
+
+body {
+  font-family: system-ui, -apple-system, sans-serif;
+  margin: 0;
+  background: #f5f5f5;
+  color: #222;
+}
+
+main {
+  max-width: 820px;
+  margin: 2rem auto;
+  padding: 0 1rem;
+}
+
+h1 { margin-bottom: 1.5rem; }
+h2 { margin-top: 0; font-size: 1.1rem; }
+
+.card {
+  background: #fff;
+  border: 1px solid #ddd;
+  border-radius: 6px;
+  padding: 1rem 1.25rem;
+  margin-bottom: 1.5rem;
+}
+
+.entry-form {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.entry-form input {
+  flex: 1;
+  min-width: 120px;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+}
+
+button {
+  padding: 0.4rem 0.9rem;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  background: #2563eb;
+  color: #fff;
+  font-size: 0.9rem;
+}
+
+button:hover { background: #1d4ed8; }
+
+.btn-update { background: #2563eb; }
+.btn-update:hover { background: #1d4ed8; }
+
+.btn-delete { background: #dc2626; }
+.btn-delete:hover { background: #b91c1c; }
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th, td {
+  text-align: left;
+  padding: 0.5rem 0.6rem;
+  border-bottom: 1px solid #eee;
+}
+
+th { font-weight: 600; color: #555; }
+
+.actions-col { white-space: nowrap; }
+
+.inline-form {
+  display: inline;
+  margin-right: 0.3rem;
+}
+
+.inline-form input {
+  padding: 0.3rem 0.5rem;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  width: 100px;
+}
+
+.name-cell { font-weight: 500; }
+.phone-cell { font-family: monospace; }
+.time-cell { color: #888; font-size: 0.85rem; }
+
+.empty { color: #888; font-style: italic; }
