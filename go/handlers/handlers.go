@@ -9,6 +9,10 @@ import (
 	"github.com/sharon-shakudo/example/store"
 )
 
+// maxBodyBytes limits the size of request bodies (P4a safety: prevents
+// unbounded memory consumption from oversized payloads).
+const maxBodyBytes = 1 << 20 // 1 MiB
+
 // Handler holds dependencies for all HTTP API handlers.
 type Handler struct {
 	store *store.Store
@@ -65,6 +69,10 @@ func (h *Handler) CreateEntry(w http.ResponseWriter, r *http.Request) {
 // GetEntry handles GET /entries/{id} -> 200 Entry or 404.
 func (h *Handler) GetEntry(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if err := ValidateEntryID(id); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
 	entry, err := h.store.Get(id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -81,6 +89,10 @@ func (h *Handler) GetEntry(w http.ResponseWriter, r *http.Request) {
 // JSON requests -> 200 + Entry (API). Form requests -> 303 redirect to / (UI).
 func (h *Handler) UpdateEntry(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if err := ValidateEntryID(id); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
 	name, phone, ok := readInput(w, r)
 	if !ok {
 		return
@@ -105,6 +117,10 @@ func (h *Handler) UpdateEntry(w http.ResponseWriter, r *http.Request) {
 // Form-derived DELETE (via _method override) -> 303 redirect to / (UI).
 func (h *Handler) DeleteEntry(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if err := ValidateEntryID(id); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
 	if isFormRequest(r) {
 		_ = h.store.Delete(id)
 		http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -130,16 +146,18 @@ func (h *Handler) Healthz(w http.ResponseWriter, r *http.Request) {
 // --- internal helpers ---
 
 // readInput extracts name and phone_number from a JSON or form request body,
-// validating non-empty constraints. Returns ok=false if an error response was
-// already written.
+// validating non-empty constraints and field lengths (P4a). Returns ok=false
+// if an error response was already written.
 func readInput(w http.ResponseWriter, r *http.Request) (name, phone string, ok bool) {
 	if isFormRequest(r) {
 		name = r.PostForm.Get("name")
 		phone = r.PostForm.Get("phone_number")
 	} else {
+		// Limit body size before decoding (P4a: prevent unbounded reads).
+		r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 		var input EntryInput
 		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
-			writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+			writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body or body too large")
 			return "", "", false
 		}
 		if err := input.Validate(); err != nil {
@@ -149,8 +167,13 @@ func readInput(w http.ResponseWriter, r *http.Request) (name, phone string, ok b
 		name = input.Name
 		phone = input.PhoneNumber
 	}
+	// Validate form input with the same rules as JSON (P4a consistency).
 	if name == "" || phone == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "name and phone_number must be non-empty")
+		writeError(w, http.StatusBadRequest, "bad_request", ErrInvalidInput.Error())
+		return "", "", false
+	}
+	if len(name) > MaxNameLen || len(phone) > MaxPhoneLen {
+		writeError(w, http.StatusBadRequest, "bad_request", ErrInputTooLong.Error())
 		return "", "", false
 	}
 	return name, phone, true

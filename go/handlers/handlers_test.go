@@ -195,7 +195,7 @@ func TestGetEntry(t *testing.T) {
 
 func TestGetEntryNotFound(t *testing.T) {
 	srv := setupTestServer(t)
-	resp := doJSON(t, srv, http.MethodGet, "/entries/nonexistent-id", nil)
+	resp := doJSON(t, srv, http.MethodGet, "/entries/00000000-0000-0000-0000-000000000000", nil)
 	assertErrorEnvelope(t, resp, http.StatusNotFound, "not_found")
 }
 
@@ -226,7 +226,7 @@ func TestUpdateEntry(t *testing.T) {
 
 func TestUpdateEntryNotFound(t *testing.T) {
 	srv := setupTestServer(t)
-	resp := doJSON(t, srv, http.MethodPut, "/entries/nonexistent-id",
+	resp := doJSON(t, srv, http.MethodPut, "/entries/00000000-0000-0000-0000-000000000000",
 		map[string]string{"name": "X", "phone_number": "1"})
 	assertErrorEnvelope(t, resp, http.StatusNotFound, "not_found")
 }
@@ -250,7 +250,7 @@ func TestDeleteEntry(t *testing.T) {
 
 func TestDeleteEntryNotFound(t *testing.T) {
 	srv := setupTestServer(t)
-	resp := doJSON(t, srv, http.MethodDelete, "/entries/nonexistent-id", nil)
+	resp := doJSON(t, srv, http.MethodDelete, "/entries/00000000-0000-0000-0000-000000000000", nil)
 	assertErrorEnvelope(t, resp, http.StatusNotFound, "not_found")
 }
 

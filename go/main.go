@@ -2,6 +2,7 @@
 //
 // P3b: wires the SQLite store, HTTP API handlers, SSR UI, static assets,
 // method-override middleware, and starts the HTTP server.
+// P4a: adds graceful shutdown, ReadHeaderTimeout, and body size limiting.
 //
 // Design decisions (see plans/phone-book-backend-implementation-plan.md):
 //   - D4/D5: pure-Go SQLite, single connection, WAL mode.
@@ -10,16 +11,22 @@
 package main
 
 import (
+	"context"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/sharon-shakudo/example/handlers"
 	"github.com/sharon-shakudo/example/store"
 	"github.com/sharon-shakudo/example/ui"
 )
+
+// maxBodyBytes limits request body size for all routes (P4a safety).
+const maxBodyBytes = 1 << 20 // 1 MiB
 
 func main() {
 	port := envOrDefault("PORT", "8080")
@@ -50,21 +57,46 @@ func main() {
 	// Static assets -- CSS only (D10: separate file; D6: no go:embed).
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.Dir(staticDir))))
 
-	// Method-override middleware wraps the mux so HTML forms can submit
-	// PUT/DELETE via a hidden _method field (D10: no inline JS).
+	// Build the middleware chain: body size limit -> method override -> mux.
+	handler := limitBodySize(methodOverride(mux))
+
 	server := &http.Server{
-		Addr:         ":" + strings.TrimPrefix(port, ":"),
-		Handler:      methodOverride(mux),
-		ReadTimeout:  readWriteTimeout,
-		WriteTimeout: readWriteTimeout,
-		IdleTimeout:  idleTimeout,
+		Addr:              ":" + strings.TrimPrefix(port, ":"),
+		Handler:           handler,
+		ReadHeaderTimeout: readHeaderTimeout, // P4a: prevent slowloris
+		ReadTimeout:       readWriteTimeout,
+		WriteTimeout:      readWriteTimeout,
+		IdleTimeout:       idleTimeout,
 	}
 
-	log.Printf("phone-book: listening on %s (DB: %s)", server.Addr, dbPath)
-	if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		log.Fatalf("server error: %v", err)
+	// P4a: graceful shutdown on SIGINT/SIGTERM.
+	shutdownCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	go func() {
+		log.Printf("phone-book: listening on %s (DB: %s)", server.Addr, dbPath)
+		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatalf("server error: %v", err)
+		}
+	}()
+
+	<-shutdownCtx.Done()
+	log.Println("phone-book: shutting down...")
+
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	if err := server.Shutdown(ctx); err != nil {
+		log.Printf("phone-book: forced shutdown: %v", err)
 	}
+	log.Println("phone-book: stopped")
 }
+
+const (
+	readWriteTimeout = 15 * time.Second
+	readHeaderTimeout = 10 * time.Second
+	idleTimeout       = 60 * time.Second
+	shutdownTimeout   = 10 * time.Second
+)
 
 // envOrDefault returns the env var value or fallback if unset/empty.
 func envOrDefault(key, fallback string) string {
@@ -73,11 +105,6 @@ func envOrDefault(key, fallback string) string {
 	}
 	return fallback
 }
-
-const (
-	readWriteTimeout = 15 * time.Second
-	idleTimeout      = 60 * time.Second
-)
 
 // methodOverride converts POST form submissions with a hidden _method field
 // into the corresponding HTTP method (PUT or DELETE), enabling HTML forms to
@@ -94,6 +121,15 @@ func methodOverride(next http.Handler) http.Handler {
 				}
 			}
 		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// limitBodySize wraps the handler with http.MaxBytesReader to cap request
+// body size on all routes (P4a safety: prevents unbounded memory consumption).
+func limitBodySize(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 		next.ServeHTTP(w, r)
 	})
 }
