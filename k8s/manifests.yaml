@@ -52,7 +52,8 @@ spec:
     spec:
       containers:
         - name: phone-book
-          image: ghcr.io/sharon-shakudo/phone-book:latest  # P6b: replace with built image
+          image: harbor-core.hyperplane-harbor.svc.cluster.local/library/phone-book:latest
+          imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8080
               protocol: TCP
@@ -62,7 +63,7 @@ spec:
             - name: DB_PATH
               value: "/data/phonebook.db"
             - name: STATIC_DIR
-              value: "./static"
+              value: "/static"
           volumeMounts:
             - name: phone-book-data
               mountPath: /data
